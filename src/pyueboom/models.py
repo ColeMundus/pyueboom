@@ -1,7 +1,4 @@
-"""Data models for UE BOOM speakers.
-
-The models mirror what the speaker reports and do not interpret it further.
-"""
+"""Bluetooth advertisements and GATT state for Ultimate Ears speakers."""
 
 from __future__ import annotations
 
@@ -99,14 +96,19 @@ class UEBoomAdvertisement:
     @property
     def is_on(self) -> bool:
         """Return True if the speaker reports it is on."""
-        if not self.supports_ble_power:
+        if self.model in _BLAST_IDS.values():
             return bool(self.power_state & 0x80)
         return bool(self.power_state & 0xE0)
 
     @property
-    def supports_ble_power(self) -> bool:
-        """Return whether the advertisement uses the BOOM power protocol."""
+    def supports_ble_wake(self) -> bool:
+        """Return whether this model uses the BOOM wake protocol."""
         return self.model not in _BLAST_IDS.values()
+
+    @property
+    def supports_ble_power(self) -> bool:
+        """ROLL uses a separate Classic command for standby."""
+        return self.supports_ble_wake and self.model != SpeakerModel.ROLL
 
     @property
     def audio_connected(self) -> bool:

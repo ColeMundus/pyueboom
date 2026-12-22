@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "pyueboom"
 dynamic = ["version"]
-description = "Control Ultimate Ears BOOM / MEGABOOM speakers (power, battery, state) over Bluetooth LE"
+description = "Async controls for Ultimate Ears speakers over Bluetooth LE and Classic"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

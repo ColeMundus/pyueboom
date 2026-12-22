@@ -8,7 +8,7 @@ class UEBoomError(Exception):
 
 
 class UEBoomConnectionError(UEBoomError):
-    """The speaker could not be reached over Bluetooth LE."""
+    """The speaker could not be reached over Bluetooth."""
 
 
 class CharacteristicMissingError(UEBoomError):
@@ -30,3 +30,17 @@ class AttError(UEBoomError):
 
 class ProtocolError(UEBoomError):
     """The speaker returned an invalid or unexpected message."""
+
+
+class UnsupportedFeatureError(UEBoomError):
+    """This speaker does not advertise the requested operation."""
+
+
+class CommandError(UEBoomError):
+    """The speaker refused a command."""
+
+    def __init__(self, feature: int, function: int, code: int) -> None:
+        super().__init__(f"Speaker rejected {feature:#04x}/{function} with error {code:#04x}")
+        self.feature = feature
+        self.function = function
+        self.code = code

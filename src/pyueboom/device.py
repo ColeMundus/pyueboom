@@ -5,9 +5,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import TYPE_CHECKING
 
+from ._linux import connect_rfcomm
 from .const import (
     BATTERY_CHAR_UUID,
     FIRMWARE_CHAR_UUID,
@@ -18,7 +19,9 @@ from .const import (
     ZERO_MAC,
     PowerCommand,
 )
+from .controls import SpeakerControls
 from .exceptions import CharacteristicMissingError, ProtocolError, UEBoomConnectionError
+from .legacy import LegacyControls
 from .models import (
     SpeakerModel,
     UEBoomAdvertisement,
@@ -48,7 +51,7 @@ def _battery_percent(data: bytes) -> int | None:
 
 
 class UEBoom:
-    """A UE BOOM / MEGABOOM speaker reachable over Bluetooth LE.
+    """An Ultimate Ears speaker with BLE and optional Classic serial controls.
 
     ``host_mac`` goes into power commands. The speaker connects for audio to the
     host with that address, or to its last host if it is all zeros (the default).
@@ -127,7 +130,7 @@ class UEBoom:
 
     @property
     def is_on(self) -> bool | None:
-        """Power state from the newest source (advertisement or GATT read)."""
+        """Advertised power state, falling back to GATT before the first report."""
         if self._advertisement is not None:
             return self._advertisement.is_on
         if self._state is not None:
@@ -145,7 +148,7 @@ class UEBoom:
 
     @property
     def battery_level(self) -> int | None:
-        """Battery percent from the newest source."""
+        """Display percentage from advertisements, falling back to raw GATT charge."""
         if self._advertisement is not None:
             return self._advertisement.battery_level
         if self._state is not None:
@@ -202,6 +205,38 @@ class UEBoom:
         assert last is not None
         raise last
 
+    @contextlib.asynccontextmanager
+    async def _serial(
+        self, channel: int
+    ) -> AsyncIterator[tuple[asyncio.StreamReader, asyncio.StreamWriter]]:
+        async with self._op_lock:
+            sock = await connect_rfcomm(self.address, self.adapter_address, channel, self.timeout)
+            try:
+                reader, writer = await asyncio.open_connection(sock=sock)
+            except BaseException:
+                sock.close()
+                raise
+            try:
+                yield reader, writer
+            finally:
+                writer.close()
+                with contextlib.suppress(OSError):
+                    await writer.wait_closed()
+
+    @contextlib.asynccontextmanager
+    async def controls(self, *, channel: int = 1) -> AsyncIterator[SpeakerControls]:
+        """Open a Centurion++ session over a paired local Linux adapter."""
+        async with self._serial(channel) as (reader, writer):
+            yield await SpeakerControls.discover(reader, writer, timeout=self.timeout)
+
+    @contextlib.asynccontextmanager
+    async def legacy_controls(
+        self, *, channel: int = 1, mini: bool = False
+    ) -> AsyncIterator[LegacyControls]:
+        """Open a legacy Classic session without sending a Centurion++ probe."""
+        async with self._serial(channel) as (reader, writer):
+            yield LegacyControls(reader, writer, mini=mini, timeout=self.timeout)
+
     async def update(self) -> UEBoomState:
         """Connect and read power state, battery and device information."""
 
@@ -225,8 +260,12 @@ class UEBoom:
         return self._state
 
     async def _power(self, command: PowerCommand) -> None:
-        if self._advertisement and not self._advertisement.supports_ble_power:
-            raise CharacteristicMissingError("This speaker does not support BLE power commands")
+        adv = self._advertisement
+        if adv and (
+            not adv.supports_ble_wake
+            or (command == PowerCommand.OFF and not adv.supports_ble_power)
+        ):
+            raise CharacteristicMissingError("This speaker does not support that BLE power command")
         payload = build_power_payload(self.host_mac, command)
 
         async def op(conn: Connection) -> None:

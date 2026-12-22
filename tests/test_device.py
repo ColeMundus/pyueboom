@@ -183,3 +183,21 @@ async def test_invalid_gatt_percent_is_unknown() -> None:
     opener, _ = fake_open(FakeConn({STATE_CHAR_UUID: b"\x20", BATTERY_CHAR_UUID: b"\xff"}))
     with patch("pyueboom.device.open_connection", opener):
         assert (await UEBoom(ADDR).update()).battery_level is None
+
+
+async def test_roll_can_wake_without_advertising_two_way_power() -> None:
+    speaker = UEBoom(ADDR)
+    speaker.set_ble_device_and_advertisement_data(
+        SimpleNamespace(address=ADDR),
+        SimpleNamespace(manufacturer_data={3: bytes.fromhex("00406300200000000000000028")}),
+    )
+    assert speaker.is_on
+    assert speaker.advertisement.supports_ble_wake
+    assert not speaker.advertisement.supports_ble_power
+    conn = FakeConn(VALUES)
+    opener, _ = fake_open(conn)
+    with patch("pyueboom.device.open_connection", opener):
+        await speaker.power_on()
+        with pytest.raises(CharacteristicMissingError):
+            await speaker.power_off()
+    assert len(conn.writes) == 1
