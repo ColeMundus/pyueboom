@@ -62,3 +62,15 @@ def test_request_single_change_and_report_readback(capsys) -> None:
     controls.set_source.assert_awaited_once_with(Source.OPTICAL)
     controls.set_volume.assert_not_called()
     assert "optical" in capsys.readouterr().out.lower()
+
+
+def test_no_volume_range_for_speaker_without_volume(capsys) -> None:
+    with (
+        patch("pyueboom.UEBoom.controls") as connection,
+        patch("sys.argv", ["pyueboom", "controls", ADDRESS]),
+    ):
+        connection.return_value.__aenter__.return_value.get_settings.return_value = SpeakerSettings(
+            sounds=False
+        )
+        main()
+    assert capsys.readouterr().out.strip() == "sounds: False"

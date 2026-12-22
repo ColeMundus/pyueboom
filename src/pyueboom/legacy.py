@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from enum import IntEnum
 
-from .controls import Battery
+from .controls import Battery, SpeakerSettings
 from .exceptions import CommandError, ProtocolError, UnsupportedFeatureError
 from .protocol import SerialStream
 
@@ -35,7 +35,20 @@ class LegacyControls:
         self._mini = mini
         self._steps: int | None = 16 if mini else None
 
-    async def _request(self, command: int, value: int | None = None) -> bytes:
+    async def identify(self) -> bool:
+        """The BOOM app waits 300 ms for legacy identification before trying Centurion++."""
+        try:
+            async with asyncio.timeout(0.3) as probe:
+                identity = await self._request(0x0006, probe=probe)
+        except TimeoutError:
+            return False
+        if not identity.rstrip(b"\0"):
+            raise ProtocolError("Empty legacy device ID")
+        return True
+
+    async def _request(
+        self, command: int, value: int | None = None, *, probe: asyncio.Timeout | None = None
+    ) -> bytes:
         # All supported query IDs have their response at the following ID.
         request = command.to_bytes(2)
         payload = request if value is None else request + bytes([value])
@@ -45,6 +58,9 @@ class LegacyControls:
             await writer.drain()
             while True:
                 size = (await reader.readexactly(1))[0]
+                if probe is not None:
+                    # Only silence permits fallback. Finish any partial response normally.
+                    probe.reschedule(None)
                 if size < 2:
                     raise ProtocolError("Short legacy message")
                 packet = await reader.readexactly(size)
@@ -100,6 +116,15 @@ class LegacyControls:
             raise ProtocolError("Invalid legacy volume")
         self._steps = steps
         return data[0]
+
+    async def get_settings(self) -> SpeakerSettings:
+        """Legacy firmware reports its volume scale but cannot enumerate EQ presets."""
+        try:
+            volume = await self.get_volume()
+        except UnsupportedFeatureError:
+            return SpeakerSettings()
+        assert self._steps is not None
+        return SpeakerSettings(volume=volume, volume_max=self._steps - 1)
 
     async def set_volume(self, level: int) -> None:
         """Write and verify a native volume step on the negotiated scale."""

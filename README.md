@@ -1,28 +1,29 @@
 # pyueboom
 
-Control Ultimate Ears BOOM, MEGABOOM and HYPERBOOM speakers from Python or the command line.
-Bluetooth LE lets you wake a speaker, put it in standby and check its battery without pairing.
+An async Python library and command-line tool for Ultimate Ears Bluetooth speakers.
+Check battery and power over Bluetooth LE, or pair locally for additional controls.
+Available features depend on the speaker and firmware.
 
-For Home Assistant, install the [UE BOOM integration](https://github.com/ColeMundus/ha-ueboom/tree/feature/hyperboom).
+For Home Assistant, use the [UE BOOM integration](https://github.com/ColeMundus/ha-ueboom/tree/feature/hyperboom).
 
-## Install and find your speaker
+## Getting started
 
-With Python 3.12 or newer, run these commands in a virtual environment.
+[Download the source](https://github.com/ColeMundus/pyueboom/archive/refs/heads/feature/hyperboom.zip)
+and extract it. In the project directory, use a Python 3.12+ virtual environment.
 
 ```bash
-python -m pip install https://github.com/ColeMundus/pyueboom/archive/refs/heads/feature/hyperboom.zip
+python -m pip install .
 python -m pyueboom scan
 ```
 
-The scan shows nearby speakers and their battery levels without connecting.
-Replace the example address below with the Bluetooth address from the scan.
+Scanning reads nearby advertisements without connecting. Use an address from the scan.
 
 ```bash
 python -m pyueboom state C0:28:8D:00:11:22
 ```
 
-Replace `state` with `on` to wake the speaker or `off` for standby.
-Use `on` with `--host-mac` and a paired host's Bluetooth address to request an audio connection.
+On speakers with remote power, replace `state` with `on` or `off` for wake or standby.
+To request audio from a paired host, add `--host-mac HOST_ADDRESS` to `on`.
 
 ## Python example
 
@@ -40,39 +41,29 @@ async def main():
 asyncio.run(main())
 ```
 
-Use `await speaker.power_on()` to wake the speaker and `await speaker.power_off()` for standby.
-For passive updates, `await UEBoom.discover()` returns nearby speakers and their advertised state.
+Use `await speaker.power_on()` or `await speaker.power_off()` for power control.
+For passive readings, use `await UEBoom.discover()`.
 
-## HYPERBOOM settings
+## Paired controls
 
-Turn on the speaker and pair it with a local Linux Bluetooth adapter.
-These controls use Bluetooth Classic, which BLE proxies cannot carry.
+Turn the speaker on and pair it with a local Linux Bluetooth Classic adapter.
+The process needs Bluetooth socket access. BLE proxies cannot carry these commands.
 
 ```bash
 python -m pyueboom controls C0:28:8D:00:11:22
-python -m pyueboom controls C0:28:8D:00:11:22 --source optical
+python -m pyueboom controls --help
 ```
 
-The first command reads the settings. The second switches to the optical input.
-Run `python -m pyueboom controls --help` for volume, EQ and other options.
-
-To list the available inputs in Python, use `speaker.controls()`.
+Run `controls` without options to see the speaker's settings. In Python, use `get_settings()`.
 
 ```python
 from pyueboom import UEBoom
 
 
-async def get_inputs(speaker: UEBoom):
+async def read_settings(speaker: UEBoom):
     async with speaker.controls() as controls:
-        return await controls.get_sources()
+        return await controls.get_settings()
 ```
-
-## Compatibility
-
-Power and battery have been tested on BOOM 3 and HYPERBOOM. On Linux the local
-adapter needs Bluetooth socket access. Older speakers have experimental support
-through `speaker.legacy_controls()` (use `mini=True` for MINI BOOM).
-BLAST and MEGABLAST support passive readings only.
 
 ## Credits
 

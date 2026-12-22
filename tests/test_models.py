@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from pyueboom import PowerCommand, UEBoomAdvertisement, UEBoomState
-from pyueboom.models import build_power_payload, normalize_mac
+from pyueboom.models import UE_SERVICE_UUID, build_power_payload, normalize_mac
 
 # Captured from a BOOM 3 (firmware 1.1.0.24) on 2026-11-06.
 ADV_ON = bytes.fromhex("011064004002000000000000c0288d00112228")
@@ -26,6 +26,7 @@ def test_advertisement_on() -> None:
     adv = UEBoomAdvertisement.from_manufacturer_data({0x0003: ADV_ON})
     assert adv is not None
     assert adv.is_on
+    assert adv.supports_serial_discovery
     assert adv.battery_level == 100
     assert adv.last_host is None
     assert adv.speaker_address == "C0:28:8D:00:11:22"
@@ -92,6 +93,18 @@ def test_blast_advertisements(company: int, color: str, model: str) -> None:
     assert adv.audio_connected and adv.is_on
     assert adv.battery_level == 83 and adv.is_charging is None
     assert adv.last_host is None and not adv.supports_ble_power
+    assert not adv.supports_serial_discovery
+
+
+def test_new_variant_needs_service_and_matching_address_for_serial_discovery() -> None:
+    data = {3: b"\xfe\xff" + ADV_ON[2:]}
+    address = "C0:28:8D:00:11:22"
+    adv = UEBoomAdvertisement.from_manufacturer_data(data, address=address)
+    assert adv is not None and not adv.supports_serial_discovery
+    adv = UEBoomAdvertisement.from_manufacturer_data(
+        data, address=address, service_uuids=[UE_SERVICE_UUID]
+    )
+    assert adv is not None and adv.model is None and adv.supports_serial_discovery
 
 
 def test_invalid_charge_level_and_standby_with_flags() -> None:

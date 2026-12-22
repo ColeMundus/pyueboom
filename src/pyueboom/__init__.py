@@ -17,7 +17,7 @@ from .exceptions import (
 from .legacy import LegacyControls, LegacyPreset
 from .models import SpeakerModel, UEBoomAdvertisement, UEBoomState
 
-__version__ = "0.3.0.dev0"
+__version__ = "0.3.0.dev1"
 
 __all__ = [
     "AUDIO_CONNECTED_FLAG",

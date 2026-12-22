@@ -20,7 +20,12 @@ from .const import (
     PowerCommand,
 )
 from .controls import SpeakerControls
-from .exceptions import CharacteristicMissingError, ProtocolError, UEBoomConnectionError
+from .exceptions import (
+    CharacteristicMissingError,
+    ProtocolError,
+    UEBoomConnectionError,
+    UnsupportedFeatureError,
+)
 from .legacy import LegacyControls
 from .models import (
     SpeakerModel,
@@ -80,6 +85,7 @@ class UEBoom:
         self._state: UEBoomState | None = None
         self._callbacks: list[Callable[[], None]] = []
         self._op_lock = asyncio.Lock()
+        self._uses_legacy: bool | None = None
 
     @classmethod
     async def discover(cls, *, timeout: float = 5) -> list[UEBoom]:
@@ -99,7 +105,8 @@ class UEBoom:
                 # The public API requires a Bluetooth address, not a platform UUID.
                 continue
             speaker.set_ble_device_and_advertisement_data(device, advertisement)
-            if speaker.model:
+            adv = speaker.advertisement
+            if adv and (adv.model or adv.supports_serial_discovery):
                 speakers.append(speaker)
         return speakers
 
@@ -225,9 +232,19 @@ class UEBoom:
 
     @contextlib.asynccontextmanager
     async def controls(self, *, channel: int = 1) -> AsyncIterator[SpeakerControls]:
-        """Open a Centurion++ session over a paired local Linux adapter."""
+        """Identify the serial protocol once and refresh capabilities on each connection."""
+        if self._advertisement and not self._advertisement.supports_serial_discovery:
+            raise UnsupportedFeatureError("Speaker does not support serial discovery")
         async with self._serial(channel) as (reader, writer):
-            yield await SpeakerControls.discover(reader, writer, timeout=self.timeout)
+            if self._uses_legacy is not False:
+                legacy = LegacyControls(reader, writer, timeout=self.timeout)
+                if self._uses_legacy or await legacy.identify():
+                    self._uses_legacy = True
+                    yield SpeakerControls(legacy, {})
+                    return
+            controls = await SpeakerControls.discover(reader, writer, timeout=self.timeout)
+            self._uses_legacy = False
+            yield controls
 
     @contextlib.asynccontextmanager
     async def legacy_controls(

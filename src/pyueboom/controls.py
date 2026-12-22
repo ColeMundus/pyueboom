@@ -1,4 +1,4 @@
-"""Controls advertised by a Centurion++ speaker over Bluetooth Classic."""
+"""Speaker settings discovered over Bluetooth Classic."""
 
 from __future__ import annotations
 
@@ -6,9 +6,13 @@ import asyncio
 import struct
 from dataclasses import dataclass
 from enum import IntEnum
+from typing import TYPE_CHECKING
 
 from .exceptions import ProtocolError, UnsupportedFeatureError
 from .protocol import Session
+
+if TYPE_CHECKING:
+    from .legacy import LegacyControls
 
 
 class Feature(IntEnum):
@@ -84,6 +88,7 @@ class SpeakerSettings:
     sounds: bool | None = None
     auto_sleep: int | None = None
     volume: int | None = None
+    volume_max: int = 31
 
 
 def _setting(value: int, maximum: int) -> bytes:
@@ -113,7 +118,9 @@ def _byte(data: bytes) -> int:
 class SpeakerControls:
     """One control session. The caller owns the connected serial stream."""
 
-    def __init__(self, session: Session, features: dict[int, tuple[int, int]]) -> None:
+    def __init__(
+        self, session: Session | LegacyControls, features: dict[int, tuple[int, int]]
+    ) -> None:
         self._session = session
         self._features = features
 
@@ -142,7 +149,7 @@ class SpeakerControls:
 
     @property
     def features(self) -> frozenset[Feature]:
-        """Recognized controls on this speaker."""
+        """Recognized features in the Centurion++ table."""
         return frozenset(feature for feature in Feature if self.supports(feature))
 
     def supports(self, feature: Feature, *, version: int = 1) -> bool:
@@ -154,12 +161,14 @@ class SpeakerControls:
         self, feature: Feature, function: int = 0, data: bytes = b"", *, version: int = 1
     ) -> bytes:
         info = self._features.get(feature)
-        if not info or info[1] < version:
+        if not info or info[1] < version or not isinstance(self._session, Session):
             raise UnsupportedFeatureError(f"{feature.name} v{version} is unavailable")
         return await self._session.request(info[0], function, data)
 
     async def get_settings(self) -> SpeakerSettings:
         """Read only the controls the firmware supports for both reading and writing."""
+        if not isinstance(self._session, Session):
+            return await self._session.get_settings()
         sources = await self.get_sources() if self.supports(Feature.SOURCE) else ()
         presets = await self.get_presets() if self.supports(Feature.EQUALIZER, version=3) else ()
         return SpeakerSettings(
@@ -244,7 +253,9 @@ class SpeakerControls:
         return _flag(await self._request(Feature.ADAPTIVE_EQ))
 
     async def get_volume(self) -> int:
-        """Return the native volume step, from 0 to 31."""
+        """Return the native volume step."""
+        if not isinstance(self._session, Session):
+            return await self._session.get_volume()
         data = await self._request(Feature.VOLUME)
         if not data or data[0] > 31:
             raise ProtocolError("Invalid volume level")
@@ -299,7 +310,10 @@ class SpeakerControls:
             raise ProtocolError("Speaker did not accept sound effects")
 
     async def set_volume(self, level: int) -> None:
-        """Set an absolute volume step (0..31) and verify the result."""
+        """Set a native volume step and verify the result."""
+        if not isinstance(self._session, Session):
+            await self._session.set_volume(level)
+            return
         await self._request(Feature.VOLUME, 1, _setting(level, 31), version=2)
         if await self.get_volume() != level:
             raise ProtocolError("Speaker did not accept the volume")

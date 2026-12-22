@@ -92,6 +92,7 @@ class UEBoomAdvertisement:
     speaker_address: str = field(repr=False)
     model: SpeakerModel | None = None
     is_charging: bool | None = None
+    supports_serial_discovery: bool = False
 
     @property
     def is_on(self) -> bool:
@@ -164,6 +165,9 @@ class UEBoomAdvertisement:
             speaker_address=speaker,
             model=model,
             is_charging=bool(data[2] & 0x80),
+            # An unfamiliar color needs the UE service and matching embedded address.
+            supports_serial_discovery=model is not None
+            or (address is not None and UE_SERVICE_UUID in service_uuids),
         )
 
 

@@ -42,7 +42,7 @@ async def _controls(speaker: UEBoom, args: argparse.Namespace) -> None:
         settings = await controls.get_settings()
 
     for key, value in asdict(settings).items():
-        if value is None or value == ():
+        if value is None or value == () or (key == "volume_max" and settings.volume is None):
             continue
         if isinstance(value, tuple):
             value = ", ".join(_option(item) for item in value)
@@ -56,7 +56,7 @@ async def _main(args: argparse.Namespace) -> None:
         for speaker in await UEBoom.discover():
             power = "on" if speaker.is_on else "standby"
             print(
-                f"{speaker.address}  {speaker.model}  {power}  "
+                f"{speaker.address}  {speaker.model or 'UE'}  {power}  "
                 f"display {_percent(speaker.battery_level)}"
             )
         return
