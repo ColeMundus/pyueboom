@@ -7,10 +7,11 @@ from .device import UEBoom
 from .exceptions import (
     AttError,
     CharacteristicMissingError,
+    ProtocolError,
     UEBoomConnectionError,
     UEBoomError,
 )
-from .models import UEBoomAdvertisement, UEBoomState
+from .models import SpeakerModel, UEBoomAdvertisement, UEBoomState
 
 __version__ = "0.2.0"
 
@@ -21,6 +22,8 @@ __all__ = [
     "CharacteristicMissingError",
     "PowerCommand",
     "PowerState",
+    "ProtocolError",
+    "SpeakerModel",
     "UEBoom",
     "UEBoomAdvertisement",
     "UEBoomConnectionError",

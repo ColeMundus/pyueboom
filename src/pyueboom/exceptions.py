@@ -26,3 +26,7 @@ class AttError(UEBoomError):
         self.request_opcode = request_opcode
         self.handle = handle
         self.error_code = error_code
+
+
+class ProtocolError(UEBoomError):
+    """The speaker returned an invalid or unexpected message."""

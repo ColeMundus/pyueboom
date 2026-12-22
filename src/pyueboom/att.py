@@ -12,19 +12,16 @@ implemented.
 from __future__ import annotations
 
 import asyncio
-import ctypes
-import ctypes.util
-import errno
 import socket
 import struct
-import sys
 import uuid as uuid_mod
 from collections.abc import Iterator
 from dataclasses import dataclass
 
-from .exceptions import AttError, CharacteristicMissingError, UEBoomConnectionError
+from ._linux import connect_att
+from ._linux import is_supported as is_supported
+from .exceptions import AttError, CharacteristicMissingError, ProtocolError, UEBoomConnectionError
 
-ATT_CID = 4
 BDADDR_LE_PUBLIC = 1
 BDADDR_LE_RANDOM = 2
 
@@ -41,11 +38,6 @@ OP_HANDLE_VALUE_CFM = 0x1E
 
 ERR_ATTRIBUTE_NOT_FOUND = 0x0A
 CHARACTERISTIC_DECLARATION = 0x2803
-
-
-def is_supported() -> bool:
-    """Return True if raw Bluetooth sockets can be used on this platform."""
-    return sys.platform.startswith("linux") and hasattr(socket, "AF_BLUETOOTH")
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,46 +61,23 @@ def uuid_from_le_bytes(data: bytes) -> str:
 
 def parse_error_response(pdu: bytes) -> AttError:
     """Decode an ATT Error Response PDU."""
+    if len(pdu) != 5 or pdu[0] != OP_ERROR_RSP:
+        raise ProtocolError("Invalid ATT error response")
     opcode, handle, code = struct.unpack("<BHB", pdu[1:5])
     return AttError(opcode, handle, code)
 
 
 def parse_characteristic_declarations(pdu: bytes) -> Iterator[Characteristic]:
     """Decode a Read By Type Response holding characteristic declarations."""
+    if len(pdu) < 2 or pdu[0] != OP_READ_BY_TYPE_RSP:
+        raise ProtocolError("Invalid ATT discovery response")
     length = pdu[1]
+    if length not in (7, 21) or len(pdu) == 2 or (len(pdu) - 2) % length:
+        raise ProtocolError("Invalid ATT characteristic list")
     for i in range(2, len(pdu) - length + 1, length):
         entry = pdu[i : i + length]
         handle, props, value_handle = struct.unpack("<HBH", entry[:5])
         yield Characteristic(handle, props, value_handle, uuid_from_le_bytes(entry[5:]))
-
-
-class _SockaddrL2(ctypes.Structure):
-    _fields_ = [
-        ("l2_family", ctypes.c_ushort),
-        ("l2_psm", ctypes.c_ushort),
-        ("l2_bdaddr", ctypes.c_ubyte * 6),
-        ("l2_cid", ctypes.c_ushort),
-        ("l2_bdaddr_type", ctypes.c_ubyte),
-    ]
-
-
-def _sockaddr(mac: str, addr_type: int) -> _SockaddrL2:
-    addr = _SockaddrL2()
-    addr.l2_family = socket.AF_BLUETOOTH
-    addr.l2_bdaddr = (ctypes.c_ubyte * 6)(*bytes.fromhex(mac.replace(":", ""))[::-1])
-    addr.l2_cid = ATT_CID
-    addr.l2_bdaddr_type = addr_type
-    return addr
-
-
-_libc: ctypes.CDLL | None = None
-
-
-def _get_libc() -> ctypes.CDLL:
-    global _libc
-    if _libc is None:
-        _libc = ctypes.CDLL(ctypes.util.find_library("c") or None, use_errno=True)
-    return _libc
 
 
 class AttClient:
@@ -139,39 +108,9 @@ class AttClient:
 
     async def connect(self) -> None:
         """Open the ATT channel."""
-        if not is_supported():
-            raise UEBoomConnectionError("Raw Bluetooth sockets need Linux")
-        libc = _get_libc()
-        sock = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
-        try:
-            sock.setblocking(False)
-            local = _sockaddr(self.adapter_address or "00:00:00:00:00:00", BDADDR_LE_PUBLIC)
-            if libc.bind(sock.fileno(), ctypes.byref(local), ctypes.sizeof(local)) != 0:
-                err = ctypes.get_errno()
-                raise OSError(err, f"bind: {errno.errorcode.get(err, err)}")
-            remote = _sockaddr(self.address, self.addr_type)
-            if libc.connect(sock.fileno(), ctypes.byref(remote), ctypes.sizeof(remote)) != 0:
-                err = ctypes.get_errno()
-                if err != errno.EINPROGRESS:
-                    raise OSError(err, f"connect: {errno.errorcode.get(err, err)}")
-                await self._wait_writable(sock)
-                err = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
-                if err:
-                    raise OSError(err, f"connect: {errno.errorcode.get(err, err)}")
-        except (OSError, TimeoutError) as ex:
-            sock.close()
-            raise UEBoomConnectionError(f"LE connect to {self.address} failed: {ex}") from ex
-        self._sock = sock
-
-    async def _wait_writable(self, sock: socket.socket) -> None:
-        loop = asyncio.get_running_loop()
-        fut: asyncio.Future[None] = loop.create_future()
-        loop.add_writer(sock.fileno(), lambda: fut.done() or fut.set_result(None))
-        try:
-            async with asyncio.timeout(self.timeout):
-                await fut
-        finally:
-            loop.remove_writer(sock.fileno())
+        self._sock = await connect_att(
+            self.address, self.adapter_address, self.addr_type, self.timeout
+        )
 
     def close(self) -> None:
         """Close the ATT channel."""
@@ -221,12 +160,12 @@ class AttClient:
                 if ex.error_code == ERR_ATTRIBUTE_NOT_FOUND:
                     break
                 raise
-            last = start
+            last = start - 1
             for char in parse_characteristic_declarations(rsp):
+                if char.handle <= last:
+                    raise ProtocolError("ATT discovery did not advance")
                 found.setdefault(char.uuid, char)
                 last = char.handle
-            if last < start:
-                break
             start = last + 1
         self._chars = found
         return found
@@ -242,9 +181,13 @@ class AttClient:
         """Read a characteristic value (first MTU-1 bytes)."""
         handle = await self._value_handle(char_uuid)
         rsp = await self.request(struct.pack("<BH", OP_READ_REQ, handle))
+        if rsp[0] != OP_READ_RSP:
+            raise ProtocolError("Unexpected ATT read response")
         return rsp[1:]
 
     async def write(self, char_uuid: str, data: bytes) -> None:
         """Write a characteristic value with a Write Request."""
         handle = await self._value_handle(char_uuid)
-        await self.request(struct.pack("<BH", OP_WRITE_REQ, handle) + data)
+        rsp = await self.request(struct.pack("<BH", OP_WRITE_REQ, handle) + data)
+        if rsp != bytes([OP_WRITE_RSP]):
+            raise ProtocolError("Unexpected ATT write response")

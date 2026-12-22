@@ -62,3 +62,40 @@ def test_audio_connected_flag(state: int, on: bool, connected: bool) -> None:
     assert adv.is_on is on
     assert adv.audio_connected is connected
     assert UEBoomState(power_state=state).audio_connected is connected
+
+
+@pytest.mark.parametrize("tail", ["28", "c0288d00112228"])
+def test_hyperboom_charging_with_or_without_scan_response(tail: str) -> None:
+    # HYPERBOOM 1.2.0.67. Active scanning adds the speaker address before the last byte.
+    data = bytes.fromhex("0425e4004001000000000000" + tail)
+    adv = UEBoomAdvertisement.from_manufacturer_data({3: data}, address="C0:28:8D:00:11:22")
+    assert adv is not None
+    assert adv.model == "HYPERBOOM"
+    assert adv.battery_level == 100
+    assert adv.is_charging is True
+    assert adv.audio_connected and adv.is_on
+    assert adv.speaker_address == "C0:28:8D:00:11:22"
+
+
+@pytest.mark.parametrize(
+    ("company", "color", "model"), [(0x103, "0106", "MEGABLAST"), (0x203, "0100", "BLAST")]
+)
+def test_blast_advertisements(company: int, color: str, model: str) -> None:
+    # Layout of the dedicated BLAST app. The broadcaster field is not a host MAC.
+    data = bytes.fromhex(color + "5302e001001a7d00334400")
+    address = "C0:28:8D:00:11:22"
+    assert UEBoomAdvertisement.from_manufacturer_data({company: data}, address=address) is None
+    adv = UEBoomAdvertisement.from_manufacturer_data(
+        {company: data}, address=address, service_uuids=["0000fe61-0000-1000-8000-00805f9b34fb"]
+    )
+    assert adv is not None and adv.model == model
+    assert adv.audio_connected and adv.is_on
+    assert adv.battery_level == 83 and adv.is_charging is None
+    assert adv.last_host is None and not adv.supports_ble_power
+
+
+def test_invalid_charge_level_and_standby_with_flags() -> None:
+    data = bytes.fromhex("042cff00020100000000000028")
+    adv = UEBoomAdvertisement.from_manufacturer_data({3: data}, address="C0:28:8D:00:11:22")
+    assert adv is not None and not adv.is_on and adv.battery_level is None
+    assert UEBoomAdvertisement.from_manufacturer_data({3: data}) is None

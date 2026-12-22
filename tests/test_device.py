@@ -140,3 +140,46 @@ def test_choose_mode() -> None:
         assert choose_mode("auto", bluez) == "raw"
     with patch("pyueboom.transport.att.is_supported", return_value=False):
         assert choose_mode("auto", bluez) == "bleak"
+
+
+def test_passive_scan_without_speaker_name() -> None:
+    boom = UEBoom(ADDR)
+    device = SimpleNamespace(address=ADDR, details={})
+    data = bytes.fromhex("0425e4000001001a7d00334428")
+    boom.set_ble_device_and_advertisement_data(
+        device, SimpleNamespace(manufacturer_data={3: data}, service_uuids=[])
+    )
+    assert boom.model == "HYPERBOOM"
+    assert boom.is_on is False
+    assert boom.is_charging is True
+    assert boom.battery_level == 100
+    assert boom.advertisement.last_host == "00:1A:7D:00:33:44"
+
+
+def test_compact_and_full_reports_are_one_state() -> None:
+    boom = UEBoom(ADDR)
+    fired = []
+    boom.register_callback(lambda: fired.append(1))
+    for tail in ("28", "c0288d00112228"):
+        boom.set_ble_device_and_advertisement_data(
+            SimpleNamespace(address=ADDR),
+            SimpleNamespace(
+                manufacturer_data={3: bytes.fromhex("0425e4004001000000000000" + tail)}
+            ),
+        )
+    assert len(boom.advertisement.raw) == 19
+    assert len(fired) == 1
+
+
+async def test_empty_state_does_not_return_a_false_standby() -> None:
+    from pyueboom import ProtocolError
+
+    opener, _ = fake_open(FakeConn({STATE_CHAR_UUID: b""}))
+    with patch("pyueboom.device.open_connection", opener), pytest.raises(ProtocolError):
+        await UEBoom(ADDR).update()
+
+
+async def test_invalid_gatt_percent_is_unknown() -> None:
+    opener, _ = fake_open(FakeConn({STATE_CHAR_UUID: b"\x20", BATTERY_CHAR_UUID: b"\xff"}))
+    with patch("pyueboom.device.open_connection", opener):
+        assert (await UEBoom(ADDR).update()).battery_level is None

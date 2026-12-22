@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from contextlib import AbstractAsyncContextManager
@@ -12,6 +13,7 @@ from .exceptions import CharacteristicMissingError, UEBoomConnectionError
 
 if TYPE_CHECKING:
     from bleak.backends.device import BLEDevice
+    from bleak_retry_connector import BleakClientWithServiceCache
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -78,22 +80,30 @@ class _RawConnection(AbstractAsyncContextManager["_RawConnection"]):
 
 
 class _BleakConnection(AbstractAsyncContextManager["_BleakConnection"]):
-    def __init__(self, ble_device: BLEDevice, timeout: float) -> None:
+    def __init__(self, ble_device: BLEDevice | str, timeout: float) -> None:
         self._ble_device = ble_device
         self._timeout = timeout
-        self._client = None
+        self._client: BleakClientWithServiceCache | None = None
 
     async def __aenter__(self) -> _BleakConnection:
+        from bleak import BleakScanner
         from bleak.exc import BleakError
         from bleak_retry_connector import BleakClientWithServiceCache, establish_connection
 
         try:
-            self._client = await establish_connection(
-                BleakClientWithServiceCache,
-                self._ble_device,
-                self._ble_device.name or self._ble_device.address,
-                max_attempts=3,
-            )
+            async with asyncio.timeout(self._timeout):
+                device = self._ble_device
+                if isinstance(device, str):
+                    found = await BleakScanner.find_device_by_address(device, timeout=self._timeout)
+                    if found is None:
+                        raise UEBoomConnectionError("Speaker not found by BLE scan")
+                    device = found
+                self._client = await establish_connection(
+                    BleakClientWithServiceCache,
+                    device,
+                    device.name or device.address,
+                    max_attempts=1,  # UEBoom retries the entire operation.
+                )
         except (BleakError, TimeoutError) as ex:
             raise UEBoomConnectionError(f"BLE connect failed: {ex}") from ex
         return self
@@ -113,6 +123,7 @@ class _BleakConnection(AbstractAsyncContextManager["_BleakConnection"]):
         from bleak.exc import BleakError
 
         try:
+            assert self._client is not None
             return bytes(await self._client.read_gatt_char(self._char(char_uuid)))
         except BleakError as ex:
             raise UEBoomConnectionError(str(ex)) from ex
@@ -121,6 +132,7 @@ class _BleakConnection(AbstractAsyncContextManager["_BleakConnection"]):
         from bleak.exc import BleakError
 
         try:
+            assert self._client is not None
             await self._client.write_gatt_char(self._char(char_uuid), data, response=True)
         except BleakError as ex:
             raise UEBoomConnectionError(str(ex)) from ex
@@ -139,6 +151,4 @@ def open_connection(
     _LOGGER.debug("Connecting to %s using %s transport", address, resolved)
     if resolved == "raw":
         return _RawConnection(address, adapter_address, _is_random(ble_device), timeout)
-    if ble_device is None:
-        raise ValueError("The bleak transport needs a BLEDevice")
-    return _BleakConnection(ble_device, timeout)
+    return _BleakConnection(ble_device or address, timeout)

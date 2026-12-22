@@ -18,8 +18,14 @@ from .const import (
     ZERO_MAC,
     PowerCommand,
 )
-from .exceptions import CharacteristicMissingError, UEBoomConnectionError
-from .models import UEBoomAdvertisement, UEBoomState, build_power_payload, normalize_mac
+from .exceptions import CharacteristicMissingError, ProtocolError, UEBoomConnectionError
+from .models import (
+    SpeakerModel,
+    UEBoomAdvertisement,
+    UEBoomState,
+    build_power_payload,
+    normalize_mac,
+)
 from .transport import Connection, TransportMode, open_connection
 
 if TYPE_CHECKING:
@@ -35,6 +41,10 @@ ATTEMPTS = 3
 
 def _decode_str(data: bytes) -> str:
     return data.split(b"\x00", 1)[0].decode("utf-8", errors="replace")
+
+
+def _battery_percent(data: bytes) -> int | None:
+    return data[0] if len(data) == 1 and data[0] <= 100 else None
 
 
 class UEBoom:
@@ -68,6 +78,28 @@ class UEBoom:
         self._callbacks: list[Callable[[], None]] = []
         self._op_lock = asyncio.Lock()
 
+    @classmethod
+    async def discover(cls, *, timeout: float = 5) -> list[UEBoom]:
+        """Scan for known speaker advertisements on the local Bluetooth adapter."""
+        from bleak import BleakScanner
+        from bleak.exc import BleakError
+
+        try:
+            nearby = await BleakScanner.discover(timeout=timeout, return_adv=True)
+        except (BleakError, OSError) as err:
+            raise UEBoomConnectionError(f"Bluetooth scan failed: {err}") from err
+        speakers = []
+        for device, advertisement in nearby.values():
+            try:
+                speaker = cls(device)
+            except ValueError:
+                # The public API requires a Bluetooth address, not a platform UUID.
+                continue
+            speaker.set_ble_device_and_advertisement_data(device, advertisement)
+            if speaker.model:
+                speakers.append(speaker)
+        return speakers
+
     @property
     def address(self) -> str:
         """Bluetooth address of the speaker."""
@@ -77,6 +109,16 @@ class UEBoom:
     def advertisement(self) -> UEBoomAdvertisement | None:
         """Most recent decoded advertisement, if any."""
         return self._advertisement
+
+    @property
+    def model(self) -> SpeakerModel | None:
+        """Model identified by the advertisement, when known."""
+        return self._advertisement.model if self._advertisement else None
+
+    @property
+    def is_charging(self) -> bool | None:
+        """Charging flag, including fully charged on external power."""
+        return self._advertisement.is_charging if self._advertisement else None
 
     @property
     def state(self) -> UEBoomState | None:
@@ -123,10 +165,18 @@ class UEBoom:
         self, ble_device: BLEDevice, advertisement_data: AdvertisementData
     ) -> None:
         """Feed a new advertisement (e.g. from a scanner callback)."""
+        if ble_device.address.upper() != self.address:
+            return
+        adv = UEBoomAdvertisement.from_manufacturer_data(
+            advertisement_data.manufacturer_data,
+            address=self.address,
+            service_uuids=getattr(advertisement_data, "service_uuids", ()),
+        )
+        if adv is None:
+            return
         self._ble_device = ble_device
-        adv = UEBoomAdvertisement.from_manufacturer_data(advertisement_data.manufacturer_data)
-        if adv is not None and adv != self._advertisement:
-            self._advertisement = adv
+        previous, self._advertisement = self._advertisement, adv
+        if adv != previous:
             self._fire()
 
     async def _run[T](self, op: Callable[[Connection], Awaitable[T]]) -> T:
@@ -147,7 +197,8 @@ class UEBoom:
                     _LOGGER.debug("%s: attempt %s failed: %s", self._address, attempt, ex)
                     # EBUSY (another LE connection attempt pending on the adapter) and
                     # first-connect drops clear up within a second or two.
-                    await asyncio.sleep(1.0 * attempt)
+                    if attempt < ATTEMPTS:
+                        await asyncio.sleep(1.0 * attempt)
         assert last is not None
         raise last
 
@@ -155,23 +206,27 @@ class UEBoom:
         """Connect and read power state, battery and device information."""
 
         async def op(conn: Connection) -> UEBoomState:
-            power = (await conn.read(STATE_CHAR_UUID))[0]
+            power = await conn.read(STATE_CHAR_UUID)
+            if len(power) != 1:
+                raise ProtocolError("Invalid GATT power state")
             extra: dict[str, object] = {}
             for key, uuid, conv in (
-                ("battery_level", BATTERY_CHAR_UUID, lambda b: b[0]),
+                ("battery_level", BATTERY_CHAR_UUID, _battery_percent),
                 ("name", NAME_CHAR_UUID, _decode_str),
                 ("serial_number", SERIAL_CHAR_UUID, _decode_str),
                 ("firmware", FIRMWARE_CHAR_UUID, bytes),
             ):
                 with contextlib.suppress(CharacteristicMissingError):
                     extra[key] = conv(await conn.read(uuid))
-            return UEBoomState(power_state=power, **extra)  # type: ignore[arg-type]
+            return UEBoomState(power_state=power[0], **extra)  # type: ignore[arg-type]
 
         self._state = await self._run(op)
         self._fire()
         return self._state
 
     async def _power(self, command: PowerCommand) -> None:
+        if self._advertisement and not self._advertisement.supports_ble_power:
+            raise CharacteristicMissingError("This speaker does not support BLE power commands")
         payload = build_power_payload(self.host_mac, command)
 
         async def op(conn: Connection) -> None:
